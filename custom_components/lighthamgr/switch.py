@@ -14,7 +14,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import FleetEntry
 from .const import SIGNAL_REPORT
-from .entity import SettingEntity, add_settings
+from .entity import SettingEntity, add_settings, tablet_device
 from .fleet import Fleet
 
 
@@ -62,7 +62,7 @@ class PairSwitch(SwitchEntity):
         self._pair = (device.id, other)
         self._attr_unique_id = f"{device.id}_pair_{other}"
         self._attr_name = f"Intercom paired with {fleet.tablets[other].name}"
-        self.device_entry = device
+        self._attr_device_info = tablet_device(device)
 
     @property
     def available(self) -> bool:

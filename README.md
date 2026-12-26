@@ -2,7 +2,7 @@
 
 # LightHA Manager
 
-A Home Assistant integration to manage [LightHA](https://github.com/TheDevRo/LightHA) wall tablets from one place. Each tablet's screen, appearance, voice and intercom settings show up on its device page as switches, dropdowns and numbers.
+A Home Assistant integration to manage [LightHA](https://github.com/TheDevRo/LightHA) wall tablets from one place. Each tablet's screen, appearance, voice and intercom settings show up on its own device as switches, dropdowns and numbers.
 
 It uses the connection LightHA already has with Home Assistant: no extra ports, logins or cloud.
 
@@ -20,7 +20,7 @@ Needs Home Assistant 2026.10 or newer, and [LightHA 0.14.0](https://github.com/T
 
    [![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=lighthamgr)
 
-4. On each tablet, turn on Settings > This tablet > **Report this tablet to Home Assistant**, then **Let Home Assistant manage this tablet**. Its settings appear on its device page a few seconds later.
+4. On each tablet, turn on Settings > This tablet > **Report this tablet to Home Assistant**, then **Let Home Assistant manage this tablet**. It appears as a device under LightHA Manager a few seconds later, with its settings on it.
 
 ### Manual
 
