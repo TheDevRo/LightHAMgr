@@ -1,4 +1,4 @@
-"""One entity per tablet setting, on the tablet's existing device page."""
+"""One device per tablet, with an entity for each of its settings."""
 
 from __future__ import annotations
 
@@ -7,14 +7,25 @@ from typing import Any
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
-from homeassistant.helpers.device_registry import DeviceEntry
+from homeassistant.helpers.device_registry import DeviceEntry, DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import FleetEntry
-from .const import SIGNAL_REPORT
+from .const import DOMAIN, SIGNAL_REPORT
 from .fleet import Fleet
+
+
+def tablet_device(device: DeviceEntry) -> DeviceInfo:
+    """The tablet's device in this integration, from its mobile_app one. A device belongs to a single integration."""
+    return DeviceInfo(
+        identifiers={(DOMAIN, device.id)},
+        name=device.name_by_user or device.name,
+        manufacturer=device.manufacturer,
+        model=device.model,
+        via_device_id=device.id,
+    )
 
 
 class SettingEntity(Entity):
@@ -30,7 +41,7 @@ class SettingEntity(Entity):
         self._key = key
         self._attr_unique_id = f"{device.id}_{key}"
         self._attr_name = self.row["name"]
-        self.device_entry = device  # mobile_app's device, so everything is on one page
+        self._attr_device_info = tablet_device(device)
 
     @property
     def row(self) -> dict[str, Any]:

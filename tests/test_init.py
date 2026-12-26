@@ -71,13 +71,43 @@ def entity(hass, platform, device, key):
     return er.async_get(hass).async_get_entity_id(platform, "lighthamgr", f"{device}_{key}")
 
 
-async def test_settings_become_entities_on_the_tablets_device(hass, fleet):
+async def test_each_tablet_is_a_device_with_its_settings(hass, fleet):
     _, _, _, device, _ = fleet
     assert hass.states.get(entity(hass, "switch", device, "quickStart")).state == "off"
     select = hass.states.get(entity(hass, "select", device, "noiseSuppression"))
     assert (select.state, select.attributes["options"]) == ("Off", ["Off", "Low", "High"])
     assert float(hass.states.get(entity(hass, "number", device, "screensaverMinutes")).state) == 5
-    assert er.async_get(hass).async_get(entity(hass, "switch", device, "quickStart")).device_id == device
+    entry = fleet[-1]
+    [own] = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    assert (own.name, own.manufacturer, own.via_device_id) == ("Tablet abc", "Amazon", device)
+    entities = er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+    assert len(entities) == 3 and {e.device_id for e in entities} == {own.id}
+
+
+async def test_entities_from_0_2_0_move_to_the_new_device(hass, fleet):
+    """There they were on the mobile_app device. Their ids, which dashboards and automations use, must stay."""
+    device, entry = fleet[-2:]
+    registry = er.async_get(hass)
+    old = entity(hass, "switch", device, "quickStart")
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    registry.async_update_entity(old, device_id=device, new_entity_id="switch.my_own_name")
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    [own] = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    assert entity(hass, "switch", device, "quickStart") == "switch.my_own_name"
+    assert registry.async_get("switch.my_own_name").device_id == own.id
+
+
+async def test_actions_take_either_device_and_only_unmanaged_tablets_can_be_deleted(hass, fleet):
+    client, webhook, ws, device, entry = fleet
+    [own] = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    for ids in ([own.id], [device], [own.id, device]):
+        await hass.services.async_call("lighthamgr", "set_settings", {"settings": {"quickStart": True}, "device_id": ids}, blocking=True)
+        assert (await ws.receive_json())["event"]["data"]["settings"] == {"quickStart": True}
+    assert not await custom_components.lighthamgr.async_remove_config_entry_device(hass, entry, own)
+    await report(client, webhook, device, [], managed=False)
+    await hass.async_block_till_done()
+    assert await custom_components.lighthamgr.async_remove_config_entry_device(hass, entry, own)
 
 
 async def test_a_change_reaches_the_tablet_and_shows_once_reported(hass, fleet):

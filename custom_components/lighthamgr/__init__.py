@@ -15,6 +15,7 @@ from homeassistant.const import ATTR_DEVICE_ID, Platform
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.device_registry import DeviceEntry
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.typing import ConfigType
@@ -40,9 +41,10 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         if not entries:
             raise ServiceValidationError("LightHA Manager isn't set up")
         fleet: Fleet = entries[0].runtime_data
-        ids = list(dict.fromkeys(call.data.get(ATTR_DEVICE_ID) or fleet.tablets))
-        if unknown := [i for i in ids if i not in fleet.tablets]:
+        found = {i: fleet.tablet_id(i) for i in call.data.get(ATTR_DEVICE_ID) or fleet.tablets}
+        if unknown := [i for i, tablet in found.items() if tablet is None]:
             raise ServiceValidationError(f"Not a managed LightHA tablet: {', '.join(unknown)}")
+        ids = list(dict.fromkeys(tablet for tablet in found.values() if tablet))
         if not ids:
             raise ServiceValidationError("No tablet is being managed yet")
         return fleet, ids
@@ -82,3 +84,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: FleetEntry) -> bool:
     if unloaded := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         await entry.runtime_data.save()
     return unloaded
+
+
+async def async_remove_config_entry_device(hass: HomeAssistant, entry: FleetEntry, device: DeviceEntry) -> bool:
+    """Let a tablet that's no longer managed be deleted."""
+    return entry.runtime_data.tablet_id(device.id) is None

@@ -90,6 +90,12 @@ class Fleet:
         self._store.async_delay_save(self._data, SAVE_DELAY)
         async_dispatcher_send(self.hass, SIGNAL_REPORT, device_id)
 
+    def tablet_id(self, device_id: str) -> str | None:
+        """The managed tablet behind a device: this integration's own, or the mobile_app one tablets are known by."""
+        device = dr.async_get(self.hass).async_get(device_id)
+        ids = [device_id, *(i[1] for i in device.identifiers if i[0] == DOMAIN)] if device else [device_id]
+        return next((i for i in ids if i in self.tablets), None)
+
     def _entries(self) -> list[ConfigEntry]:
         return [e for e in self.hass.config_entries.async_entries("mobile_app") if e.data.get("app_name") == "LightHA"]
 

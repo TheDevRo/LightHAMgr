@@ -9,11 +9,11 @@ set_settings:
       selector:
         device:
           multiple: true
-          integration: mobile_app
+          integration: lighthamgr
 pair_intercom:
   fields:
     device_id:
       selector:
         device:
           multiple: true
-          integration: mobile_app
+          integration: lighthamgr
