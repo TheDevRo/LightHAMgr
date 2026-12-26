@@ -4,7 +4,7 @@
 
 A Home Assistant integration to manage [LightHA](https://github.com/TheDevRo/LightHA) wall tablets from one place. Each tablet's screen, appearance, voice and intercom settings show up on its own device as switches, dropdowns and numbers.
 
-It uses the connection LightHA already has with Home Assistant: no extra ports, logins or cloud.
+It uses the connection LightHA already has with Home Assistant: no extra ports or logins.
 
 ## Install
 
@@ -46,9 +46,18 @@ Each tablet's page has an **Intercom paired with ...** switch for every other ma
 
 Tablets only give Home Assistant a public key and work out the shared secret themselves, so it never passes through Home Assistant or your network. Someone able to alter traffic to Home Assistant (possible on plain `http://`) could swap those keys; pair on the tablets themselves, where you compare a code, if that worries you. Turn off **Let Home Assistant pair the intercom** on a tablet to keep it out.
 
+## Update tablets that have no internet
+
+Home Assistant checks GitHub for new LightHA versions every 6 hours, and each tablet has a **LightHA** update entity (LightHA 0.15.0 or newer).
+
+Turn on **Get updates from Home Assistant** on a tablet, or its switch here, and the tablet gets updates from Home Assistant and never from GitHub. Then **Install** on the update entity works. Home Assistant checks the download against GitHub's checksum, and Android only accepts an app signed with LightHA's key.
+
+- A tablet where LightHA is device owner installs without asking, also by itself every 6 hours while **Update LightHA by itself** is on. On others someone has to tap Install on the tablet.
+- Turn this on before you cut a tablet's internet, or update it by hand once.
+
 ## Tablets that are off
 
-Changes and pairings wait for the tablet and are saved across restarts of Home Assistant. They show right away, with the attribute `waiting_for_tablet: true` until the tablet confirms them. A change made here wins over one made on the tablet in the meantime.
+Changes, pairings and updates wait for the tablet and are saved across restarts of Home Assistant. They show right away, with the attribute `waiting_for_tablet: true` until the tablet confirms them. A change made here wins over one made on the tablet in the meantime.
 
 ## Good to know
 

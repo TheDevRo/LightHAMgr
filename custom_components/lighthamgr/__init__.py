@@ -22,10 +22,12 @@ from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN, EVENT_SETTINGS
 from .fleet import Fleet
+from .releases import ApkView, UpdateView
 
-PLATFORMS = [Platform.NUMBER, Platform.SELECT, Platform.SWITCH]
+PLATFORMS = [Platform.NUMBER, Platform.SELECT, Platform.SWITCH, Platform.UPDATE]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 RETRY = timedelta(seconds=30)
+CHECK_RELEASES = timedelta(hours=6)
 DEVICES = {vol.Optional(ATTR_DEVICE_ID): vol.All(cv.ensure_list, [cv.string])}
 SET_SCHEMA = vol.Schema({vol.Required("settings"): vol.All({cv.string: vol.Any(bool, int, float, str)}, vol.Length(min=1)), **DEVICES})
 PAIR_SCHEMA = vol.Schema(DEVICES)
@@ -34,7 +36,7 @@ type FleetEntry = ConfigEntry[Fleet]
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Register the actions that cover several tablets at once."""
+    """Register the actions that cover several tablets at once, and where tablets get updates."""
 
     def chosen(call: ServiceCall) -> tuple[Fleet, list[str]]:
         entries = hass.config_entries.async_loaded_entries(DOMAIN)
@@ -63,6 +65,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             raise ServiceValidationError("Pairing needs two tablets that let Home Assistant pair the intercom")
         await fleet.pair_all(able)
 
+    hass.http.register_view(UpdateView())
+    hass.http.register_view(ApkView())
     hass.services.async_register(DOMAIN, "set_settings", set_settings, SET_SCHEMA)
     hass.services.async_register(DOMAIN, "pair_intercom", pair, PAIR_SCHEMA)
     return True
@@ -75,7 +79,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: FleetEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(hass.bus.async_listen(EVENT_SETTINGS, fleet.on_report))
     entry.async_on_unload(async_track_time_interval(hass, fleet.deliver_all, RETRY))
+    entry.async_on_unload(async_track_time_interval(hass, fleet.check_releases, CHECK_RELEASES))
     entry.async_on_unload(async_at_started(hass, fleet.ask_all))
+    entry.async_create_background_task(hass, fleet.check_releases(), "lighthamgr releases")
     return True
 
 

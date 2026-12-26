@@ -82,7 +82,7 @@ class SettingEntity(Entity):
 
 @callback
 def add_settings(hass: HomeAssistant, entry: FleetEntry, add: AddConfigEntryEntitiesCallback, kind: str, cls: type[SettingEntity]) -> None:
-    """Add an entity for every setting of this kind the first time a tablet reports it."""
+    """Add an entity for every setting of this kind, or with this key, the first time a tablet reports it."""
     fleet = entry.runtime_data
     known: set[tuple[str, str]] = set()
 
@@ -92,7 +92,7 @@ def add_settings(hass: HomeAssistant, entry: FleetEntry, add: AddConfigEntryEnti
         device = dr.async_get(hass).async_get(device_id)
         if tablet is None or device is None:
             return
-        new = [k for k, row in tablet.settings.items() if row["type"] == kind and (device_id, k) not in known]
+        new = [k for k, row in tablet.settings.items() if kind in (k, row["type"]) and (device_id, k) not in known]
         known.update((device_id, k) for k in new)
         add([cls(fleet, device, k) for k in new])
 
