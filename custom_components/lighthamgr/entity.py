@@ -1,0 +1,73 @@
+"""One entity per tablet setting, on the tablet's existing device page."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from homeassistant.const import EntityCategory
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.device_registry import DeviceEntry
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
+from homeassistant.helpers.entity import Entity
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+
+from . import Fleet, FleetEntry
+from .const import SIGNAL_REPORT
+
+
+class SettingEntity(Entity):
+    """A setting; its value is whatever the tablet last reported."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, fleet: Fleet, device: DeviceEntry, key: str) -> None:
+        self._fleet = fleet
+        self._device_id = device.id
+        self._key = key
+        self._attr_unique_id = f"{device.id}_{key}"
+        self._attr_name = self.row["name"]
+        self.device_entry = device  # mobile_app's device, so everything is on one page
+
+    @property
+    def row(self) -> dict[str, Any]:
+        """The tablet's description of this setting; empty when it isn't managed."""
+        tablet = self._fleet.tablets.get(self._device_id)
+        return tablet.settings.get(self._key, {}) if tablet else {}
+
+    @property
+    def available(self) -> bool:
+        return bool(self.row)
+
+    async def async_added_to_hass(self) -> None:
+        @callback
+        def reported(device_id: str) -> None:
+            if device_id == self._device_id:
+                self.async_write_ha_state()
+
+        self.async_on_remove(async_dispatcher_connect(self.hass, SIGNAL_REPORT, reported))
+
+    async def send(self, value: Any) -> None:
+        """Change it on the tablet, which then reports back."""
+        await self._fleet.set(self._device_id, {self._key: value})
+
+
+@callback
+def add_settings(hass: HomeAssistant, entry: FleetEntry, add: AddConfigEntryEntitiesCallback, kind: str, cls: type[SettingEntity]) -> None:
+    """Add an entity for every setting of this kind the first time a tablet reports it."""
+    fleet = entry.runtime_data
+    known: set[tuple[str, str]] = set()
+
+    @callback
+    def reported(device_id: str) -> None:
+        tablet = fleet.tablets.get(device_id)
+        device = dr.async_get(hass).async_get(device_id)
+        if tablet is None or device is None:
+            return
+        new = [k for k, row in tablet.settings.items() if row["type"] == kind and (device_id, k) not in known]
+        known.update((device_id, k) for k in new)
+        add([cls(fleet, device, k) for k in new])
+
+    entry.async_on_unload(async_dispatcher_connect(hass, SIGNAL_REPORT, reported))

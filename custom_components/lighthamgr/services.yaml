@@ -1,0 +1,12 @@
+set_settings:
+  fields:
+    settings:
+      required: true
+      example: '{"noiseSuppression": "Low", "quickStart": true}'
+      selector:
+        object:
+    device_id:
+      selector:
+        device:
+          multiple: true
+          integration: mobile_app
