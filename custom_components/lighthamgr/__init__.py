@@ -1,0 +1,84 @@
+"""Manage LightHA wall tablets from Home Assistant.
+
+Tablets with "Let Home Assistant manage this tablet" on describe their settings in a `lightha_settings` event.
+Changes go back through the tablet's own mobile_app notify action, so there is no extra connection or login.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import voluptuous as vol
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import ATTR_DEVICE_ID, Platform
+from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.start import async_at_started
+from homeassistant.helpers.typing import ConfigType
+
+from .const import DOMAIN, EVENT_SETTINGS
+from .fleet import Fleet
+
+PLATFORMS = [Platform.NUMBER, Platform.SELECT, Platform.SWITCH]
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+RETRY = timedelta(seconds=30)
+DEVICES = {vol.Optional(ATTR_DEVICE_ID): vol.All(cv.ensure_list, [cv.string])}
+SET_SCHEMA = vol.Schema({vol.Required("settings"): vol.All({cv.string: vol.Any(bool, int, float, str)}, vol.Length(min=1)), **DEVICES})
+PAIR_SCHEMA = vol.Schema(DEVICES)
+
+type FleetEntry = ConfigEntry[Fleet]
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register the actions that cover several tablets at once."""
+
+    def chosen(call: ServiceCall) -> tuple[Fleet, list[str]]:
+        entries = hass.config_entries.async_loaded_entries(DOMAIN)
+        if not entries:
+            raise ServiceValidationError("LightHA Manager isn't set up")
+        fleet: Fleet = entries[0].runtime_data
+        ids = list(dict.fromkeys(call.data.get(ATTR_DEVICE_ID) or fleet.tablets))
+        if unknown := [i for i in ids if i not in fleet.tablets]:
+            raise ServiceValidationError(f"Not a managed LightHA tablet: {', '.join(unknown)}")
+        if not ids:
+            raise ServiceValidationError("No tablet is being managed yet")
+        return fleet, ids
+
+    async def set_settings(call: ServiceCall) -> None:
+        fleet, ids = chosen(call)
+        await fleet.set(ids, call.data["settings"])
+
+    async def pair(call: ServiceCall) -> None:
+        fleet, ids = chosen(call)
+        able = [i for i in ids if fleet.can_pair(i)]
+        if call.data.get(ATTR_DEVICE_ID) and len(able) < len(ids):
+            names = ", ".join(fleet.tablets[i].name for i in ids if i not in able)
+            raise ServiceValidationError(f"Turn on Let Home Assistant pair the intercom on: {names}")
+        if len(able) < 2:
+            raise ServiceValidationError("Pairing needs two tablets that let Home Assistant pair the intercom")
+        await fleet.pair_all(able)
+
+    hass.services.async_register(DOMAIN, "set_settings", set_settings, SET_SCHEMA)
+    hass.services.async_register(DOMAIN, "pair_intercom", pair, PAIR_SCHEMA)
+    return True
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: FleetEntry) -> bool:
+    """Show the tablets known so far, then listen for reports and ask for them."""
+    entry.runtime_data = fleet = Fleet(hass)
+    await fleet.load()
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    entry.async_on_unload(hass.bus.async_listen(EVENT_SETTINGS, fleet.on_report))
+    entry.async_on_unload(async_track_time_interval(hass, fleet.deliver_all, RETRY))
+    entry.async_on_unload(async_at_started(hass, fleet.ask_all))
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: FleetEntry) -> bool:
+    """Unload the entities and save."""
+    if unloaded := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        await entry.runtime_data.save()
+    return unloaded

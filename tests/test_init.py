@@ -1,0 +1,223 @@
+"""Runs against Home Assistant's real mobile_app integration, with a WebSocket client playing the tablet."""
+
+import custom_components.lighthamgr  # noqa: F401  before the test plugin's own custom_components folder is found
+import json
+from datetime import timedelta
+
+import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
+
+from homeassistant.core import Context
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
+
+SETTINGS = [
+    {"key": "quickStart", "name": "Talk right after the wake word", "page": "Voice", "type": "switch", "value": False},
+    {"key": "noiseSuppression", "name": "Noise suppression", "page": "Voice", "type": "select", "value": "Off", "options": ["Off", "Low", "High"]},
+    {"key": "screensaverMinutes", "name": "Screensaver after", "page": "Screen", "type": "number", "value": 5, "min": 0, "max": 240},
+]
+
+
+@pytest.fixture(autouse=True)
+def custom(enable_custom_integrations):
+    """Load custom_components from this repo."""
+
+
+async def register(client, app_name="LightHA", device_id="abc"):
+    """Register an app the way LightHA does; returns its webhook."""
+    r = await client.post("/api/mobile_app/registrations", json={
+        "app_id": "home.kiosk", "app_name": app_name, "app_version": "0.14.0", "device_id": device_id, "device_name": f"Tablet {device_id}",
+        "manufacturer": "Amazon", "model": "KFTRWI", "os_name": "Android", "os_version": "11", "supports_encryption": False,
+        "app_data": {"push_websocket_channel": True}})
+    assert r.status == 201
+    return (await r.json())["webhook_id"]
+
+
+def device_of(hass, device_id):
+    return next(d.id for d in dr.async_get(hass).devices if ("mobile_app", device_id) in d.identifiers)
+
+
+async def report(client, webhook, device, settings=SETTINGS, managed=True, applied="", intercom=None, name="Kitchen"):
+    r = await client.post(f"/api/webhook/{webhook}", json={"type": "fire_event", "data": {"event_type": "lightha_settings", "event_data": {
+        "device_id": device, "name": name, "version": "0.14.0", "managed": managed, "settings": settings, "applied": applied, "intercom": intercom}}})
+    assert r.status == 200
+
+
+@pytest.fixture
+async def fleet(hass, hass_client, hass_ws_client):
+    """LightHA Manager with one connected, managed tablet."""
+    assert await async_setup_component(hass, "notify", {})
+    assert await async_setup_component(hass, "mobile_app", {})
+    client = await hass_client()
+    webhook = await register(client)
+    await hass.async_block_till_done()
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "mobile_app/push_notification_channel", "webhook_id": webhook})
+    assert (await ws.receive_json())["success"]
+    entry = MockConfigEntry(domain="lighthamgr", title="LightHA Manager")
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert (await ws.receive_json())["event"]["message"] == "lightha_get_settings"  # asked at start
+    device = device_of(hass, "abc")
+    await report(client, webhook, device)
+    await hass.async_block_till_done()
+    return client, webhook, ws, device, entry
+
+
+def entity(hass, platform, device, key):
+    return er.async_get(hass).async_get_entity_id(platform, "lighthamgr", f"{device}_{key}")
+
+
+async def test_settings_become_entities_on_the_tablets_device(hass, fleet):
+    _, _, _, device, _ = fleet
+    assert hass.states.get(entity(hass, "switch", device, "quickStart")).state == "off"
+    select = hass.states.get(entity(hass, "select", device, "noiseSuppression"))
+    assert (select.state, select.attributes["options"]) == ("Off", ["Off", "Low", "High"])
+    assert float(hass.states.get(entity(hass, "number", device, "screensaverMinutes")).state) == 5
+    assert er.async_get(hass).async_get(entity(hass, "switch", device, "quickStart")).device_id == device
+
+
+async def test_a_change_reaches_the_tablet_and_shows_once_reported(hass, fleet):
+    client, webhook, ws, device, _ = fleet
+    for platform, service, key, data, sent in (
+        ("switch", "turn_on", "quickStart", {}, True),
+        ("select", "select_option", "noiseSuppression", {"option": "Low"}, "Low"),
+        ("number", "set_value", "screensaverMinutes", {"value": 10}, 10),
+    ):
+        await hass.services.async_call(platform, service, {"entity_id": entity(hass, platform, device, key), **data}, blocking=True)
+        event = (await ws.receive_json())["event"]
+        assert event["message"] == "lightha_set_settings"
+        assert event["data"]["settings"][key] == sent
+    switch = entity(hass, "switch", device, "quickStart")
+    assert (hass.states.get(switch).state, hass.states.get(switch).attributes["waiting_for_tablet"]) == ("on", True)
+    # Confirmed: from here on the tablet's own values count, even where it did something else.
+    await report(client, webhook, device, [{**SETTINGS[0], "value": True}, *SETTINGS[1:]], applied=event["data"]["request"])
+    await hass.async_block_till_done()
+    assert (hass.states.get(switch).state, hass.states.get(switch).attributes["waiting_for_tablet"]) == ("on", False)
+    assert hass.states.get(entity(hass, "select", device, "noiseSuppression")).state == "Off"
+
+
+async def test_the_action_changes_all_tablets(hass, fleet):
+    _, _, ws, device, _ = fleet
+    await hass.services.async_call("lighthamgr", "set_settings", {"settings": {"quickStart": True, "noiseSuppression": "High"}}, blocking=True)
+    assert (await ws.receive_json())["event"]["data"]["settings"] == {"quickStart": True, "noiseSuppression": "High"}
+    for bad in ({"noiseSuppression": "Loud"}, {"screensaverMinutes": 999}, {"pin": "1234"}):
+        with pytest.raises(ServiceValidationError):
+            await hass.services.async_call("lighthamgr", "set_settings", {"settings": bad}, blocking=True)
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call("lighthamgr", "set_settings", {"settings": {"quickStart": True}, "device_id": "nope"}, blocking=True)
+
+
+async def connect(hass, hass_ws_client, webhook):
+    ws = await hass_ws_client(hass)
+    await ws.send_json({"id": 1, "type": "mobile_app/push_notification_channel", "webhook_id": webhook})
+    assert (await ws.receive_json())["success"]
+    return ws
+
+
+async def test_changes_wait_for_a_tablet_thats_off(hass, fleet, hass_ws_client, hass_storage):
+    client, webhook, ws, device, entry = fleet
+    switch = entity(hass, "switch", device, "quickStart")
+    await ws.close()
+    await hass.async_block_till_done()
+    await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+    await hass.services.async_call("lighthamgr", "set_settings", {"settings": {"screensaverMinutes": 7}}, blocking=True)
+    # The integration restarts meanwhile: the tablet is still there, and so is the change.
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    json.dumps(hass_storage["lighthamgr"])
+    assert (hass.states.get(switch).state, hass.states.get(switch).attributes["waiting_for_tablet"]) == ("on", True)
+    # It connects, and reports its old values: it gets both changes at once.
+    ws = await connect(hass, hass_ws_client, webhook)
+    await report(client, webhook, device)
+    await hass.async_block_till_done()
+    first = (await ws.receive_json())["event"]["data"]
+    assert first["settings"] == {"quickStart": True, "screensaverMinutes": 7}
+    # The confirmation got lost: it's sent again.
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=40))
+    await hass.async_block_till_done()
+    assert (await ws.receive_json())["event"]["data"] == first
+    await report(client, webhook, device, [{**SETTINGS[0], "value": True}, *SETTINGS[1:]], applied=first["request"])
+    await hass.async_block_till_done()
+    assert not entry.runtime_data.pending
+    assert hass.states.get(switch).attributes["waiting_for_tablet"] is False
+
+
+async def test_a_newer_change_isnt_cleared_by_an_older_confirmation(hass, fleet):
+    client, webhook, ws, device, entry = fleet
+    switch = entity(hass, "switch", device, "quickStart")
+    await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+    old = (await ws.receive_json())["event"]["data"]["request"]
+    await hass.services.async_call("switch", "turn_off", {"entity_id": switch}, blocking=True)
+    await report(client, webhook, device, [{**SETTINGS[0], "value": True}], applied=old)
+    await hass.async_block_till_done()
+    assert hass.states.get(switch).state == "off"
+    assert entry.runtime_data.pending[device].settings == {"quickStart": False}
+
+
+async def test_turning_management_off(hass, fleet):
+    client, webhook, _, device, entry = fleet
+    switch = entity(hass, "switch", device, "quickStart")
+    await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+    await report(client, webhook, device, [], managed=False)
+    await hass.async_block_till_done()
+    assert hass.states.get(switch).state == "unavailable"
+    assert not entry.runtime_data.pending
+    await report(client, webhook, device)
+    await hass.async_block_till_done()
+    assert hass.states.get(switch).state == "off"
+
+
+async def test_pairing_with_one_tablet_off(hass, fleet, hass_ws_client):
+    client, webhook, ws, a, entry = fleet
+    hook_b = await register(client, device_id="def")
+    await hass.async_block_till_done()
+    b = device_of(hass, "def")
+    with pytest.raises(ServiceValidationError):  # neither lets HA pair it yet
+        await hass.services.async_call("lighthamgr", "pair_intercom", {}, blocking=True)
+    kitchen, hall = {"id": "A", "key": "aa", "paired": []}, {"id": "B", "key": "bb", "paired": []}
+    await report(client, webhook, a, intercom=kitchen)
+    await report(client, hook_b, b, intercom=hall, name="Hall")
+    await hass.async_block_till_done()
+    on_a, on_b = entity(hass, "switch", a, f"pair_{b}"), entity(hass, "switch", b, f"pair_{a}")
+    assert hass.states.get(on_a).state == hass.states.get(on_b).state == "off"
+    await hass.services.async_call("lighthamgr", "pair_intercom", {}, blocking=True)
+    sent = (await ws.receive_json())["event"]["data"]
+    assert sent["pair"] == [{"id": "B", "name": "Hall", "key": "bb"}]
+    await report(client, webhook, a, intercom={**kitchen, "paired": ["B"]}, applied=sent["request"])
+    await hass.async_block_till_done()
+    assert (hass.states.get(on_a).state, hass.states.get(on_a).attributes["waiting_for_tablet"]) == ("on", True)  # the hall is off
+    ws_b = await connect(hass, hass_ws_client, hook_b)
+    await report(client, hook_b, b, intercom=hall, name="Hall")
+    await hass.async_block_till_done()
+    sent = (await ws_b.receive_json())["event"]["data"]
+    assert sent["pair"] == [{"id": "A", "name": "Kitchen", "key": "aa"}]
+    await report(client, hook_b, b, intercom={**hall, "paired": ["A"]}, applied=sent["request"], name="Hall")
+    await hass.async_block_till_done()
+    assert (hass.states.get(on_b).state, hass.states.get(on_b).attributes["waiting_for_tablet"]) == ("on", False)
+    await hass.services.async_call("lighthamgr", "pair_intercom", {}, blocking=True)
+    assert not entry.runtime_data.pending  # already paired: left alone
+    await hass.services.async_call("switch", "turn_off", {"entity_id": on_b}, blocking=True)
+    assert (await ws.receive_json())["event"]["data"]["unpair"] == ["B"]
+    assert (await ws_b.receive_json())["event"]["data"]["unpair"] == ["A"]
+
+
+async def test_another_user_cant_report_for_a_tablet(hass, fleet):
+    _, _, _, device, entry = fleet
+    hass.bus.async_fire("lightha_settings", {"device_id": device, "managed": True, "name": "Fake", "settings": [], "intercom": {"id": "A", "key": "evil", "paired": []}}, context=Context(user_id="someone-else"))
+    await hass.async_block_till_done()
+    assert entry.runtime_data.tablets[device].name == "Kitchen"
+
+
+async def test_only_lightha_tablets_count(hass, fleet):
+    client, _, _, _, entry = fleet
+    webhook = await register(client, "Home Assistant", "phone")
+    await hass.async_block_till_done()
+    await report(client, webhook, device_of(hass, "phone"))
+    await report(client, webhook, "made-up")
+    await hass.async_block_till_done()
+    assert len(entry.runtime_data.tablets) == 1
+    assert await hass.config_entries.async_unload(entry.entry_id)
