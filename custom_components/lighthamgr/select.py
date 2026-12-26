@@ -24,7 +24,7 @@ class SettingSelect(SettingEntity, SelectEntity):
 
     @property
     def current_option(self) -> str | None:
-        return self.row.get("value") or None
+        return self.value or None
 
     async def async_select_option(self, option: str) -> None:
         await self.send(option)

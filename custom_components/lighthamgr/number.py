@@ -31,7 +31,7 @@ class SettingNumber(SettingEntity, NumberEntity):
 
     @property
     def native_value(self) -> float | None:
-        return self.row.get("value")
+        return self.value
 
     async def async_set_native_value(self, value: float) -> None:
         await self.send(int(value))

@@ -12,12 +12,13 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from . import Fleet, FleetEntry
+from . import FleetEntry
 from .const import SIGNAL_REPORT
+from .fleet import Fleet
 
 
 class SettingEntity(Entity):
-    """A setting; its value is whatever the tablet last reported."""
+    """A setting: what was asked for while the tablet hasn't confirmed it, else what the tablet last reported."""
 
     _attr_has_entity_name = True
     _attr_should_poll = False
@@ -38,6 +39,20 @@ class SettingEntity(Entity):
         return tablet.settings.get(self._key, {}) if tablet else {}
 
     @property
+    def waiting(self) -> bool:
+        """Whether the tablet still has to confirm a change."""
+        pending = self._fleet.pending.get(self._device_id)
+        return pending is not None and self._key in pending.settings
+
+    @property
+    def value(self) -> Any:
+        return self._fleet.pending[self._device_id].settings[self._key] if self.waiting else self.row.get("value")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {"waiting_for_tablet": self.waiting}
+
+    @property
     def available(self) -> bool:
         return bool(self.row)
 
@@ -50,8 +65,8 @@ class SettingEntity(Entity):
         self.async_on_remove(async_dispatcher_connect(self.hass, SIGNAL_REPORT, reported))
 
     async def send(self, value: Any) -> None:
-        """Change it on the tablet, which then reports back."""
-        await self._fleet.set(self._device_id, {self._key: value})
+        """Change it on the tablet, now or when it's back."""
+        await self._fleet.set([self._device_id], {self._key: value})
 
 
 @callback
@@ -70,4 +85,6 @@ def add_settings(hass: HomeAssistant, entry: FleetEntry, add: AddConfigEntryEnti
         known.update((device_id, k) for k in new)
         add([cls(fleet, device, k) for k in new])
 
+    for device_id in fleet.tablets:
+        reported(device_id)
     entry.async_on_unload(async_dispatcher_connect(hass, SIGNAL_REPORT, reported))

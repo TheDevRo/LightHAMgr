@@ -10,3 +10,10 @@ set_settings:
         device:
           multiple: true
           integration: mobile_app
+pair_intercom:
+  fields:
+    device_id:
+      selector:
+        device:
+          multiple: true
+          integration: mobile_app

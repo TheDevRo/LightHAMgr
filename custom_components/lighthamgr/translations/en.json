@@ -10,15 +10,25 @@
   "services": {
     "set_settings": {
       "name": "Set tablet settings",
-      "description": "Changes settings on several LightHA tablets at once.",
+      "description": "Changes settings on several LightHA tablets at once. A tablet that's off gets them when it's back.",
       "fields": {
         "settings": {
           "name": "Settings",
-          "description": "Setting keys and their new values. A tablet ignores keys and values it doesn't know."
+          "description": "Setting keys and their new values. A tablet that doesn't have a setting is skipped."
         },
         "device_id": {
           "name": "Tablets",
           "description": "Which tablets to change. Leave empty for all managed tablets."
+        }
+      }
+    },
+    "pair_intercom": {
+      "name": "Pair intercoms",
+      "description": "Pairs LightHA tablets with each other, so any of them can call the others.",
+      "fields": {
+        "device_id": {
+          "name": "Tablets",
+          "description": "Which tablets to pair. Leave empty for all managed tablets."
         }
       }
     }
