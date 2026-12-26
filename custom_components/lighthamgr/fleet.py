@@ -18,6 +18,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN, SIGNAL_REPORT
+from .releases import Releases
 
 _LOGGER = logging.getLogger(__name__)
 SAVE_DELAY = 1
@@ -31,6 +32,8 @@ class Tablet:
     settings: dict[str, dict[str, Any]] = field(default_factory=dict)
     # {id, key, paired}: its intercom id, public key and the ids it's paired with. None = it may not be paired from here.
     intercom: dict[str, Any] | None = None
+    version: str = ""
+    update: str = ""  # how its last update went, in its own words; "downloading" while it's at it
 
 
 @dataclass
@@ -40,6 +43,7 @@ class Pending:
     id: str = ""
     settings: dict[str, Any] = field(default_factory=dict)
     pairs: dict[str, bool] = field(default_factory=dict)  # other tablet's device id -> paired or not
+    update: bool = False
 
 
 def clean(row: dict[str, Any], value: Any) -> Any:
@@ -70,6 +74,7 @@ class Fleet:
         self.hass = hass
         self.tablets: dict[str, Tablet] = {}
         self.pending: dict[str, Pending] = {}
+        self.releases = Releases(hass)
         self._store: Store[dict[str, Any]] = Store(hass, 1, DOMAIN, private=True)
 
     async def load(self) -> None:
@@ -125,7 +130,13 @@ class Fleet:
             for r in (rows if isinstance(rows, list) else [])
             if isinstance(r, dict) and all(isinstance(r.get(k), str) for k in ("key", "name", "type")) and "value" in r
         }
-        self.tablets[device_id] = Tablet(str(event.data.get("name") or "Tablet"), settings, _intercom(event.data.get("intercom")))
+        self.tablets[device_id] = Tablet(
+            str(event.data.get("name") or "Tablet"),
+            settings,
+            _intercom(event.data.get("intercom")),
+            str(event.data.get("version") or ""),
+            str(event.data.get("update") or ""),
+        )
         if (waiting := self.pending.get(device_id)) and event.data.get("applied") == waiting.id:
             del self.pending[device_id]
         self._changed(device_id)
@@ -172,6 +183,19 @@ class Fleet:
             if not self.paired(a, b):
                 await self.pair(a, b, True)
 
+    async def check_releases(self, _now: datetime | None = None) -> None:
+        """Look for a new LightHA and show it on every tablet."""
+        await self.releases.check()
+        for device_id in self.tablets:
+            async_dispatcher_send(self.hass, SIGNAL_REPORT, device_id)
+
+    async def update(self, device_id: str) -> None:
+        """Have a tablet install the latest LightHA. Downloads it first, so a problem with that shows up here."""
+        await self.releases.apk()
+        self._waiting(device_id).update = True
+        self._changed(device_id)
+        await self._deliver(device_id)
+
     def _waiting(self, device_id: str) -> Pending:
         waiting = self.pending.setdefault(device_id, Pending())
         waiting.id = uuid4().hex
@@ -186,7 +210,7 @@ class Fleet:
         """Send a tablet everything it hasn't confirmed. Harmless twice. If it's off, the next report or timer tries again."""
         if (waiting := self.pending.get(device_id)) is None:
             return
-        data: dict[str, Any] = {"request": waiting.id, "settings": dict(waiting.settings), "pair": [], "unpair": []}
+        data: dict[str, Any] = {"request": waiting.id, "settings": dict(waiting.settings), "pair": [], "unpair": [], "update": waiting.update}
         for other, on in waiting.pairs.items():
             tablet = self.tablets.get(other)
             if tablet is None or tablet.intercom is None:

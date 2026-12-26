@@ -1,6 +1,7 @@
 """Runs against Home Assistant's real mobile_app integration, with a WebSocket client playing the tablet."""
 
 import custom_components.lighthamgr  # noqa: F401  before the test plugin's own custom_components folder is found
+import hashlib
 import json
 from datetime import timedelta
 
@@ -8,7 +9,7 @@ import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
 from homeassistant.core import Context
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
@@ -20,9 +21,20 @@ SETTINGS = [
 ]
 
 
+LATEST = "https://api.github.com/repos/TheDevRo/LightHA/releases/latest"
+APK_URL = "https://github.com/TheDevRo/LightHA/releases/download/v0.15.0/LightHA-0.15.0.apk"
+APK = b"the apk"
+RELEASE = {"tag_name": "v0.15.0", "html_url": "https://github.com/TheDevRo/LightHA/releases/tag/v0.15.0", "assets": [
+    {"name": "LightHA-0.15.0.apk", "browser_download_url": APK_URL, "digest": "sha256:" + hashlib.sha256(APK).hexdigest()}]}
+FROM_HA = {"key": "updateFromHa", "name": "Get updates from Home Assistant", "page": "This tablet", "type": "switch", "value": True}
+
+
 @pytest.fixture(autouse=True)
-def custom(enable_custom_integrations):
-    """Load custom_components from this repo."""
+def custom(hass, enable_custom_integrations, aioclient_mock, tmp_path):
+    """Load custom_components from this repo, with a pretend GitHub."""
+    hass.config.cache_path = lambda *p: str(tmp_path.joinpath(*p))
+    aioclient_mock.get(LATEST, json=RELEASE)
+    aioclient_mock.get(APK_URL, content=APK)
 
 
 async def register(client, app_name="LightHA", device_id="abc"):
@@ -39,9 +51,9 @@ def device_of(hass, device_id):
     return next(d.id for d in dr.async_get(hass).devices if ("mobile_app", device_id) in d.identifiers)
 
 
-async def report(client, webhook, device, settings=SETTINGS, managed=True, applied="", intercom=None, name="Kitchen"):
+async def report(client, webhook, device, settings=SETTINGS, managed=True, applied="", intercom=None, name="Kitchen", version="0.14.0", update=""):
     r = await client.post(f"/api/webhook/{webhook}", json={"type": "fire_event", "data": {"event_type": "lightha_settings", "event_data": {
-        "device_id": device, "name": name, "version": "0.14.0", "managed": managed, "settings": settings, "applied": applied, "intercom": intercom}}})
+        "device_id": device, "name": name, "version": version, "update": update, "managed": managed, "settings": settings, "applied": applied, "intercom": intercom}}})
     assert r.status == 200
 
 
@@ -50,6 +62,7 @@ async def fleet(hass, hass_client, hass_ws_client):
     """LightHA Manager with one connected, managed tablet."""
     assert await async_setup_component(hass, "notify", {})
     assert await async_setup_component(hass, "mobile_app", {})
+    assert await async_setup_component(hass, "lighthamgr", {})  # the test server takes no new addresses once it runs; HA's own does
     client = await hass_client()
     webhook = await register(client)
     await hass.async_block_till_done()
@@ -251,3 +264,74 @@ async def test_only_lightha_tablets_count(hass, fleet):
     await hass.async_block_till_done()
     assert len(entry.runtime_data.tablets) == 1
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+def github_calls(aioclient_mock, url):
+    return sum(str(c[1]) == url for c in aioclient_mock.mock_calls)
+
+
+async def test_a_tablet_updates_through_home_assistant(hass, fleet, aioclient_mock, hass_client_no_auth):
+    client, webhook, ws, device, _ = fleet
+    assert entity(hass, "update", device, "update") is None  # 0.14.0 can't
+    await report(client, webhook, device, [*SETTINGS, {**FROM_HA, "value": False}])
+    await hass.async_block_till_done(wait_background_tasks=True)
+    update = entity(hass, "update", device, "update")
+    state = hass.states.get(update)
+    assert (state.state, state.attributes["installed_version"], state.attributes["latest_version"]) == ("on", "0.14.0", "0.15.0")
+    with pytest.raises(HomeAssistantError):  # the tablet still gets them from GitHub
+        await hass.services.async_call("update", "install", {"entity_id": update}, blocking=True)
+    await report(client, webhook, device, [*SETTINGS, FROM_HA])
+    await hass.async_block_till_done()
+    assert github_calls(aioclient_mock, APK_URL) == 0
+    await hass.services.async_call("update", "install", {"entity_id": update}, blocking=True)
+    sent = (await ws.receive_json())["event"]["data"]
+    assert sent["update"] is True
+    assert hass.states.get(update).attributes["in_progress"] is True
+    # What the tablet does next. Only signed in, and Home Assistant downloads the APK just once.
+    for path in ("update", "update/0.15.0.apk"):
+        assert (await (await hass_client_no_auth()).get(f"/api/lighthamgr/{path}")).status == 401
+    assert await (await client.get("/api/lighthamgr/update")).json() == {"version": "0.15.0"}
+    for _ in range(2):
+        r = await client.get("/api/lighthamgr/update/0.15.0.apk")
+        assert (r.status, await r.read(), r.content_length) == (200, APK, len(APK))
+    assert github_calls(aioclient_mock, APK_URL) == 1
+    assert (await client.get("/api/lighthamgr/update/0.14.0.apk")).status == 410
+    await report(client, webhook, device, [*SETTINGS, FROM_HA], applied=sent["request"], update="installing 0.15.0")
+    await hass.async_block_till_done()
+    state = hass.states.get(update)
+    assert (state.state, state.attributes["in_progress"], state.attributes["tablet_status"]) == ("on", False, "installing 0.15.0")
+    await report(client, webhook, device, [*SETTINGS, FROM_HA], version="0.15.0")
+    await hass.async_block_till_done()
+    assert hass.states.get(update).state == "off"
+
+
+async def test_an_update_waits_for_a_tablet_thats_off(hass, fleet, hass_ws_client):
+    client, webhook, ws, device, entry = fleet
+    await report(client, webhook, device, [*SETTINGS, FROM_HA])
+    await hass.async_block_till_done(wait_background_tasks=True)
+    await ws.close()
+    await hass.async_block_till_done()
+    await hass.services.async_call("update", "install", {"entity_id": entity(hass, "update", device, "update")}, blocking=True)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    ws = await connect(hass, hass_ws_client, webhook)
+    await report(client, webhook, device, [*SETTINGS, FROM_HA])
+    await hass.async_block_till_done()
+    assert (await ws.receive_json())["event"]["data"]["update"] is True
+
+
+async def test_a_bad_download_never_reaches_a_tablet(hass, fleet, aioclient_mock):
+    client, webhook, _, device, entry = fleet
+    await report(client, webhook, device, [*SETTINGS, FROM_HA])
+    await hass.async_block_till_done(wait_background_tasks=True)
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(APK_URL, content=b"something else")
+    with pytest.raises(HomeAssistantError, match="checksum"):
+        await hass.services.async_call("update", "install", {"entity_id": entity(hass, "update", device, "update")}, blocking=True)
+    assert not entry.runtime_data.pending
+    assert (await client.get("/api/lighthamgr/update/0.15.0.apk")).status == 503
+    # GitHub down: the version already found stays.
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(LATEST, status=500)
+    await entry.runtime_data.check_releases()
+    assert entry.runtime_data.releases.version == "0.15.0"
