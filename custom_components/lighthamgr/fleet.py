@@ -189,6 +189,11 @@ class Fleet:
         for device_id in self.tablets:
             async_dispatcher_send(self.hass, SIGNAL_REPORT, device_id)
 
+    def updating(self, device_id: str) -> bool:
+        """Whether an update is waiting for the tablet or being downloaded by it."""
+        waiting, tablet = self.pending.get(device_id), self.tablets.get(device_id)
+        return bool(waiting and waiting.update) or bool(tablet and tablet.update == "downloading")
+
     async def update(self, device_id: str) -> None:
         """Have a tablet install the latest LightHA. Downloads it first, so a problem with that shows up here."""
         await self.releases.apk()

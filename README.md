@@ -50,7 +50,7 @@ Tablets only give Home Assistant a public key and work out the shared secret the
 
 Home Assistant checks GitHub for new LightHA versions every 6 hours, and each tablet has a **LightHA** update entity (LightHA 0.15.0 or newer).
 
-Turn on **Get updates from Home Assistant** on a tablet, or its switch here, and the tablet gets updates from Home Assistant and never from GitHub. Then **Install** on the update entity works. Home Assistant checks the download against GitHub's checksum, and Android only accepts an app signed with LightHA's key.
+Turn on **Get updates from Home Assistant** on a tablet, or its switch here, and the tablet gets updates from Home Assistant and never from GitHub. Then press **Install update** on the tablet's page, or **Install** on the update entity. The button is greyed out when there's nothing to install. Home Assistant checks the download against GitHub's checksum, and Android only accepts an app signed with LightHA's key.
 
 - A tablet where LightHA is device owner installs without asking, also by itself every 6 hours while **Update LightHA by itself** is on. On others someone has to tap Install on the tablet.
 - Turn this on before you cut a tablet's internet, or update it by hand once.

@@ -24,7 +24,7 @@ from .const import DOMAIN, EVENT_SETTINGS
 from .fleet import Fleet
 from .releases import ApkView, UpdateView
 
-PLATFORMS = [Platform.NUMBER, Platform.SELECT, Platform.SWITCH, Platform.UPDATE]
+PLATFORMS = [Platform.BUTTON, Platform.NUMBER, Platform.SELECT, Platform.SWITCH, Platform.UPDATE]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 RETRY = timedelta(seconds=30)
 CHECK_RELEASES = timedelta(hours=6)
