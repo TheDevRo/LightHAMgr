@@ -305,6 +305,30 @@ async def test_a_tablet_updates_through_home_assistant(hass, fleet, aioclient_mo
     assert hass.states.get(update).state == "off"
 
 
+async def test_the_update_button_works_only_while_there_is_an_update(hass, fleet):
+    client, webhook, ws, device, _ = fleet
+    off = [*SETTINGS, {**FROM_HA, "value": False}]
+    on = [*SETTINGS, FROM_HA]
+
+    async def state(settings, **kwargs):
+        await report(client, webhook, device, settings, **kwargs)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        return hass.states.get(entity(hass, "button", device, "install_update")).state
+
+    assert await state(off) == "unavailable"  # it gets them from GitHub
+    for version in ("0.15.0", "0.16.0", ""):
+        assert await state(on, version=version) == "unavailable"
+    assert await state(on) == "unknown"  # never pressed
+    button = entity(hass, "button", device, "install_update")
+    await hass.services.async_call("button", "press", {"entity_id": button}, blocking=True)
+    sent = (await ws.receive_json())["event"]["data"]
+    assert sent["update"] is True
+    assert hass.states.get(button).state == "unavailable"  # on its way
+    assert await state(on, applied=sent["request"], update="downloading") == "unavailable"
+    assert await state(on, update="failed: timeout") != "unavailable"  # can be tried again
+    assert await state(on, version="0.15.0") == "unavailable"
+
+
 async def test_an_update_waits_for_a_tablet_thats_off(hass, fleet, hass_ws_client):
     client, webhook, ws, device, entry = fleet
     await report(client, webhook, device, [*SETTINGS, FROM_HA])

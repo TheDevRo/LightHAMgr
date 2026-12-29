@@ -60,7 +60,7 @@ class TabletUpdate(SettingEntity, UpdateEntity):
 
     @property
     def in_progress(self) -> bool:
-        return self._queued or self._status == "downloading"
+        return self._fleet.updating(self._device_id)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
